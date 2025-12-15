@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Explore the Universe</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700&display=swap');
+
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #020205; /* Deep space black/blue */
+            font-family: 'Orbitron', sans-serif;
+            color: white;
+            user-select: none;
+        }
+
+        #canvas-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+        }
+
+        /* --- UI OVERLAYS --- */
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 10;
+            pointer-events: none; /* Let clicks pass through */
+        }
+
+        /* Intro Text */
+        #intro-text {
+            position: absolute;
+            top: 40%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            text-align: center;
+            opacity: 1;
+            transition: opacity 1s ease;
+            text-shadow: 0 0 20px rgba(0, 150, 255, 0.5);
+        }
+
+        h1 {
+            font-size: 3rem;
+            margin: 0 0 10px 0;
+            letter-spacing: 5px;
+            font-weight: 700;
+        }
+
+        p.subtitle {
+            font-size: 1.2rem;
+            color: #aaa;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+        }
+
+        /* Camera Preview Widget */
+        #cam-preview {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 160px;
+            height: 120px;
+            background: rgba(255, 255, 255, 0.05);
+            backdrop-filter: blur(10px);
+            border-radius: 12px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            overflow: hidden;
+            transition: box-shadow 0.3s ease, border-color 0.3s ease;
+            pointer-events: auto;
+        }
+
+        #cam-preview.active {
+            box-shadow: 0 0 15px rgba(0, 255, 150, 0.3);
+            border-color: rgba(0, 255, 150, 0.5);
+        }
+
+        #input_video {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1); /* Mirror effect */
+            opacity: 0.6;
+        }
+
+        #status-msg {
+            position: absolute;
+            bottom: 5px;
+            left: 0;
+            width: 100%;
+            text-align: center;
+            font-size: 0.6rem;
+            color: rgba(255, 255, 255, 0.7);
+            text-transform: uppercase;
+        }
+
+        /* Final Message Container */
+        #final-message {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            text-align: center;
+            opacity: 0;
+            transition: opacity 2s ease;
+            pointer-events: none;
+        }
+
+        #final-message h2 {
+            font-size: 2.5rem;
+            color: #ff4d4d;
+            text-shadow: 0 0 30px rgba(255, 0, 0, 0.4);
+            margin-bottom: 20px;
+        }
+
+        #countdown {
+            font-size: 1.5rem;
+            letter-spacing: 3px;
+            color: white;
+            font-variant-numeric: tabular-nums;
+        }
+
+        /* Loading / Fallback Overlay */
+        #loading {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: black;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 100;
+            transition: opacity 1s ease;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- 3D Canvas -->
+    <div id="canvas-container"></div>
+
+    <!-- UI Overlay -->
+    <div id="ui-layer">
+        
+        <div id="intro-text">
+            <h1>EXPLORE THE UNIVERSE</h1>
+            <p class="subtitle" id="instruction-text">Initializing Systems...</p>
+        </div>
+
+        <div id="final-message">
+            <h2>THE WORLD ENDS IN 2026</h2>
+            <div id="countdown">00 : 00 : 00 : 00</div>
+        </div>
+
+        <div id="cam-preview">
+            <video id="input_video" playsinline></video>
+            <div id="status-msg">Waiting for Camera</div>
+        </div>
+    </div>
+
+    <!-- Loading Screen (Fades out immediately) -->
+    <div id="loading">Loading...</div>
+
+    <script>
+        // --- CONFIGURATION ---
+        const CONFIG = {
+            targetDate: new Date("January 1, 2026 00:00:00").getTime(),
+            journeyLength: 10000, // Roughly 40-50 seconds at max speed
+            maxSpeed: 3.0,
+            minSpeed: 0.1, // Drift speed
+            handThreshold: 0.08, // Sensitivity for pinch vs open
+            cameraEnabled: true
+        };
+
+        // --- STATE ---
+        let state = {
+            distanceTraveled: 0,
+            speed: 0,
+            targetSpeed: 0,
+            handDetected: false,
+            handOpen: true,
+            handX: 0.5, // 0 to 1, for steering
+            stage: 0, // 0: Start, 1: Galaxies, 2: Fast Stars, 3: Planetary, 4: Earth Approach, 5: Arrival
+            inputMode: 'webcam' // 'webcam' or 'mouse'
+        };
+
+        // --- DOM ELEMENTS ---
+        const uiIntro = document.getElementById('intro-text');
+        const uiInstruction = document.getElementById('instruction-text');
+        const uiCam = document.getElementById('cam-preview');
+        const uiStatus = document.getElementById('status-msg');
+        const uiFinal = document.getElementById('final-message');
+        const elCountdown = document.getElementById('countdown');
+        const loadingScreen = document.getElementById('loading');
+        
+        // --- THREE.JS SETUP ---
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x050510, 0.0006); // Deep fog for depth
+
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 15000);
+        camera.position.z = 100;
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+        // --- LIGHTING ---
+        const ambientLight = new THREE.AmbientLight(0x404040, 0.5);
+        scene.add(ambientLight);
+        const sunLight = new THREE.DirectionalLight(0xffffff, 1);
+        sunLight.position.set(1, 0.5, 1);
+        scene.add(sunLight);
+
+        // --- OBJECTS ---
+
+        // 1. Starfield
+        const starGeo = new THREE.BufferGeometry();
+        const starCount = 5000;
+        const starPos = new Float32Array(starCount * 3);
+        
+        for(let i=0; i<starCount * 3; i+=3) {
+            starPos[i] = (Math.random() - 0.5) * 3000; // x
+            starPos[i+1] = (Math.random() - 0.5) * 3000; // y
+            starPos[i+2] = (Math.random() - 0.5) * 8000 - 2000; // z
+        }
+        starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+        const starMat = new THREE.PointsMaterial({
+            color: 0xffffff,
+            size: 1.5,
+            transparent: true,
+            opacity: 0.8
+        });
+        const stars = new THREE.Points(starGeo, starMat);
+        scene.add(stars);
+
+        // 2. Galaxies (Parallax Background)
+        const textureLoader = new THREE.TextureLoader();
+        // Fallback procedural circle
+        const canvas = document.createElement('canvas');
+        canvas.width = 32; canvas.height = 32;
+        const ctx = canvas.getContext('2d');
+        const grad = ctx.createRadialGradient(16,16,0,16,16,16);
+        grad.addColorStop(0, 'rgba(255,255,255,1)');
+        grad.addColorStop(0.2, 'rgba(200,200,255,0.8)');
+        grad.addColorStop(0.5, 'rgba(100,100,200,0.2)');
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0,0,32,32);
+        const galaxyTexture = new THREE.CanvasTexture(canvas);
+
+        const galaxyGroup = new THREE.Group();
+        for(let i=0; i<15; i++) {
+            const material = new THREE.SpriteMaterial({ 
+                map: galaxyTexture, 
+                color: Math.random() > 0.5 ? 0xffaaee : 0xaaccff,
+                transparent: true,
+                opacity: 0.4,
+                blending: THREE.AdditiveBlending
+            });
+            const sprite = new THREE.Sprite(material);
+            sprite.position.set(
+                (Math.random() - 0.5) * 2000,
+                (Math.random() - 0.5) * 1500,
+                -4000 - (Math.random() * 4000)
+            );
+            sprite.scale.set(400, 400, 1);
+            galaxyGroup.add(sprite);
+        }
+        scene.add(galaxyGroup);
+
+        // 3. Asteroids (Planetary Regions)
+        const asteroidGeo = new THREE.DodecahedronGeometry(5, 0);
+        const asteroidMat = new THREE.MeshPhongMaterial({ 
+            color: 0x888888, 
+            flatShading: true 
+        });
+        const asteroidCount = 400;
+        const asteroids = new THREE.InstancedMesh(asteroidGeo, asteroidMat, asteroidCount);
+        const dummy = new THREE.Object3D();
+        const asteroidData = []; // Store initial Z to manage loop
+
+        for(let i=0; i<asteroidCount; i++) {
+            dummy.position.set(
+                (Math.random() - 0.5) * 1500,
+                (Math.random() - 0.5) * 1500,
+                -2000 - Math.random() * 8000
+            );
+            dummy.rotation.set(Math.random()*Math.PI, Math.random()*Math.PI, Math.random()*Math.PI);
+            dummy.scale.setScalar(1 + Math.random() * 3);
+            dummy.updateMatrix();
+            asteroids.setMatrixAt(i, dummy.matrix);
+            asteroidData.push({
+                x: dummy.position.x,
+                y: dummy.position.y,
+                z: dummy.position.z,
+                rotSpeed: (Math.random() - 0.5) * 0.05
+            });
+        }
+        asteroids.visible = false; // Hidden initially
+        scene.add(asteroids);
+
+        // 4. Passing Planets (Stage Decor)
+        const planetsGroup = new THREE.Group();
+        const createPlanet = (zStart, size, color) => {
+            const geo = new THREE.SphereGeometry(size, 32, 32);
+            const mat = new THREE.MeshPhongMaterial({ color: color, shininess: 5 });
+            const mesh = new THREE.Mesh(geo, mat);
+            mesh.position.set((Math.random()-0.5)*800, (Math.random()-0.5)*600, zStart);
+            planetsGroup.add(mesh);
+            return mesh;
+        };
+        // Place planets deep in the field
+        createPlanet(-4000, 80, 0xaa4444); // Red planet
+        createPlanet(-7000, 120, 0xccaacc); // Gas giant like
+        createPlanet(-9000, 60, 0x88aaaa); // Ice planet
+        scene.add(planetsGroup);
+
+        // 5. The Earth
+        const earthGroup = new THREE.Group();
+        earthGroup.position.z = -5000; // Start far back
+        scene.add(earthGroup);
+
+        const atmosGeo = new THREE.SphereGeometry(110, 64, 64);
+        const atmosMat = new THREE.MeshPhongMaterial({
+            color: 0x4488ff,
+            transparent: true,
+            opacity: 0.2,
+            side: THREE.BackSide,
+            blending: THREE.AdditiveBlending
+        });
+        const atmosphere = new THREE.Mesh(atmosGeo, atmosMat);
+        earthGroup.add(atmosphere);
+
+        const planetGeo = new THREE.SphereGeometry(100, 64, 64);
+        const planetMat = new THREE.MeshPhongMaterial({
+            color: 0x112244,
+            specular: 0x333333,
+            shininess: 15,
+            map: textureLoader.load('https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg')
+        });
+        const earth = new THREE.Mesh(planetGeo, planetMat);
+        earthGroup.add(earth);
+
+
+        // --- ANIMATION LOOP ---
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // 1. Physics & Logic
+            state.speed += (state.targetSpeed - state.speed) * 0.05;
+            state.distanceTraveled += state.speed;
+
+            // 2. Camera Steering (Subtle)
+            // Map handX (0..1) to rotation. Left hand (0) -> Rotate Left (+Y). Right hand (1) -> Rotate Right (-Y).
+            // Default center is 0.5.
+            const steerTarget = (0.5 - state.handX) * 0.3; // +/- 0.3 radians
+            camera.rotation.y += (steerTarget - camera.rotation.y) * 0.05;
+            camera.rotation.z += ((steerTarget * 0.5) - camera.rotation.z) * 0.05; // Slight bank
+
+            // 3. Move Stars
+            const positions = stars.geometry.attributes.position.array;
+            for(let i=2; i<positions.length; i+=3) {
+                positions[i] += state.speed * 2; 
+                if(positions[i] > 200) {
+                    positions[i] = -4000; // Recycle far back
+                    positions[i-1] = (Math.random() - 0.5) * 3000;
+                    positions[i-2] = (Math.random() - 0.5) * 3000;
+                }
+            }
+            stars.geometry.attributes.position.needsUpdate = true;
+
+            // 4. Move Asteroids (Planetary Regions)
+            if (asteroids.visible) {
+                for(let i=0; i<asteroidCount; i++) {
+                    const data = asteroidData[i];
+                    data.z += state.speed * 2.5; // Move faster than stars for parallax
+                    
+                    if (data.z > 200) data.z = -5000; // Recycle
+
+                    dummy.position.set(data.x, data.y, data.z);
+                    // Add rotation
+                    const rot = asteroids.getMatrixAt(i, dummy.matrix); 
+                    // To rotate properly we need to decompose, rotate, compose, but for perf we just re-calc matrix
+                    // Simplified rotation for performance:
+                    dummy.rotation.x += data.rotSpeed;
+                    dummy.rotation.y += data.rotSpeed;
+                    
+                    dummy.updateMatrix();
+                    asteroids.setMatrixAt(i, dummy.matrix);
+                }
+                asteroids.instanceMatrix.needsUpdate = true;
+            }
+
+            // 5. Move Passing Planets
+            planetsGroup.children.forEach(p => {
+                p.position.z += state.speed * 2.2;
+                p.rotation.y += 0.005;
+            });
+
+            // 6. Move Earth (Arrival)
+            // Earth logic: It shouldn't just loop. It comes in at the end.
+            if (state.stage < 5) {
+                // Map the last segment of the journey to Earth's approach
+                // Let's say Earth becomes visible at distance 8000, arrives at 10000
+                const arrivalStart = CONFIG.journeyLength - 3000;
+                if (state.distanceTraveled > arrivalStart) {
+                    const progress = (state.distanceTraveled - arrivalStart) / 3000; // 0 to 1
+                    // Earth moves from -5000 to -300
+                    earthGroup.position.z = -5000 + (progress * 4700);
+                }
+            } else {
+                // Hover at destination
+                earthGroup.position.z += Math.sin(Date.now() * 0.001) * 0.1;
+            }
+
+            earth.rotation.y += 0.001;
+            atmosphere.rotation.y += 0.0012;
+
+            // 7. Manage Stages
+            manageStages();
+
+            renderer.render(scene, camera);
+        }
+
+        function manageStages() {
+            const d = state.distanceTraveled;
+            
+            // UI
+            if (d > 200) uiIntro.style.opacity = 0;
+
+            // Stages
+            if (d < 2000) state.stage = 1; // Deep Space
+            else if (d < 5000) state.stage = 2; // Galaxies
+            else if (d < 8000) {
+                state.stage = 3; // Planetary/Asteroids
+                asteroids.visible = true;
+            } else if (d < CONFIG.journeyLength) {
+                state.stage = 4; // Earth Approach
+                // Keep asteroids but maybe fade them out? kept for density
+            } else {
+                if (state.stage !== 5) {
+                    state.stage = 5; // Arrival
+                    triggerArrival();
+                }
+            }
+        }
+
+        function triggerArrival() {
+            state.targetSpeed = 0.5; // Slow down
+            uiFinal.style.opacity = 1;
+            updateCountdown();
+        }
+
+        function updateCountdown() {
+            if (state.stage !== 5) return;
+            
+            const now = new Date().getTime();
+            const dist = CONFIG.targetDate - now;
+
+            if (dist < 0) {
+                elCountdown.innerText = "00 : 00 : 00 : 00";
+            } else {
+                const days = Math.floor(dist / (1000 * 60 * 60 * 24));
+                const hours = Math.floor((dist % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
+                const minutes = Math.floor((dist % (1000 * 60 * 60)) / (1000 * 60));
+                const seconds = Math.floor((dist % (1000 * 60)) / 1000);
+
+                elCountdown.innerText = `${days} : ${hours} : ${minutes} : ${seconds}`;
+            }
+            setTimeout(updateCountdown, 1000);
+        }
+
+        // --- INPUT HANDLING ---
+
+        const videoElement = document.getElementById('input_video');
+        
+        function onResults(results) {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                if (!state.handDetected) {
+                    state.handDetected = true;
+                    uiCam.classList.add('active');
+                    uiStatus.innerText = "Hand Detected";
+                    uiInstruction.innerText = "Open hand to travel • Close to stop";
+                }
+
+                const landmarks = results.multiHandLandmarks[0];
+                
+                // Speed Control: Thumb (4) to Index (8)
+                const thumbTip = landmarks[4];
+                const indexTip = landmarks[8];
+                const distance = Math.sqrt(
+                    Math.pow(thumbTip.x - indexTip.x, 2) + 
+                    Math.pow(thumbTip.y - indexTip.y, 2)
+                );
+
+                if (distance > CONFIG.handThreshold) {
+                    state.handOpen = true;
+                    state.targetSpeed = CONFIG.maxSpeed;
+                    uiStatus.innerText = "Accelerating...";
+                } else {
+                    state.handOpen = false;
+                    state.targetSpeed = 0;
+                    uiStatus.innerText = "Holding Position";
+                }
+
+                // Steering: Use Wrist (0) or Middle Finger MCP (9) x-coordinate
+                // Landmarks are 0.0 - 1.0. 
+                // Since we mirror the video with CSS scaleX(-1), visual left is actually x close to 1?
+                // Let's rely on relative movement.
+                // Actually, CSS transform doesn't change the landmark data. 
+                // In MP, x=0 is Left, x=1 is Right. 
+                // If user moves hand to their Right, x increases.
+                // We want to store this for the camera logic.
+                const handX = landmarks[9].x; 
+                // Smooth update
+                state.handX += (handX - state.handX) * 0.1;
+
+            } else {
+                if (state.handDetected) {
+                    state.handDetected = false;
+                    uiCam.classList.remove('active');
+                    uiStatus.innerText = "Looking for hand...";
+                    state.targetSpeed = CONFIG.minSpeed; 
+                    // Reset steering
+                    state.handX += (0.5 - state.handX) * 0.05;
+                }
+            }
+        }
+
+        const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+        hands.onResults(onResults);
+
+        const cameraUtils = new Camera(videoElement, {
+            onFrame: async () => { await hands.send({image: videoElement}); },
+            width: 320,
+            height: 240
+        });
+
+        cameraUtils.start()
+            .then(() => {
+                loadingScreen.style.opacity = 0;
+                setTimeout(() => loadingScreen.remove(), 1000);
+            })
+            .catch(err => {
+                console.error(err);
+                enableMouseFallback();
+            });
+
+        function enableMouseFallback() {
+            loadingScreen.style.opacity = 0;
+            setTimeout(() => loadingScreen.remove(), 1000);
+            state.inputMode = 'mouse';
+            uiCam.style.display = 'none';
+            uiInstruction.innerText = "Use Mouse to Fly & Steer";
+            uiStatus.innerText = "Mouse Control Active";
+            
+            let isDragging = false;
+            
+            document.addEventListener('mousedown', () => isDragging = true);
+            document.addEventListener('mouseup', () => { isDragging = false; state.targetSpeed = CONFIG.minSpeed; });
+            document.addEventListener('mousemove', (e) => {
+                // Mouse Steering
+                state.handX = e.clientX / window.innerWidth;
+            });
+
+            setInterval(() => {
+                if(state.inputMode === 'mouse' && isDragging) {
+                    state.targetSpeed = CONFIG.maxSpeed;
+                }
+            }, 100);
+            
+            document.addEventListener('wheel', (e) => {
+                state.targetSpeed += e.deltaY * 0.01;
+                state.targetSpeed = Math.max(0, Math.min(state.targetSpeed, CONFIG.maxSpeed));
+            });
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+
+    </script>
+</body>
+</html>
